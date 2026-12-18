@@ -1,4 +1,5 @@
 // The Guide page: how Umlando works, in short sections, and instructions to hand an agent.
+import { roomText, type Room } from '../room'
 import { CATALOG_URL, releaseUrl, VERSION, type Check } from '../update'
 import { timeOf } from './calendar'
 import { esc } from './html'
@@ -200,6 +201,6 @@ export function versionHtml({ check, checking }: UpdateView): string {
   return `<section class="guide-version" aria-label="Version">${row}<p class="version-status${state ? ` is-${state}` : ''}" role="status">${status}</p>${more}</section>`
 }
 
-/** `server`: the MCP server's state from storage; `copied`: Copy feedback; `update`: the update check. */
-export const guideHtml = (server: ServerInfo | null, copied: GuideCopied, update: UpdateView): string =>
-  `<h1 class="guide-title">Guide</h1>\n<div class="guide">${GUIDE_SECTIONS.map((s) => sectionHtml(s, server, copied)).join('')}${versionHtml(update)}</div>`
+/** `server`: the MCP server's state from storage; `copied`: Copy feedback; `update`: the update check; `room`: how full the storage is. */
+export const guideHtml = (server: ServerInfo | null, copied: GuideCopied, update: UpdateView, room: Room | null = null): string =>
+  `<h1 class="guide-title">Guide</h1>\n<div class="guide">${GUIDE_SECTIONS.map((s) => sectionHtml(s, server, copied)).join('')}${room ? `<p class="guide-lead guide-room">${esc(roomText(room))}</p>` : ''}${versionHtml(update)}</div>`

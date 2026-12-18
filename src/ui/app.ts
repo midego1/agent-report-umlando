@@ -2,7 +2,9 @@
 import { LIVE_KEY, parseLives, type Live } from '../capture'
 import { GROUPING_KEY } from '../grouping'
 import { Activities } from './activities'
-import { dayKey, dayOf, DAYS_KEY, isKind, isStatus, matches, NO_FILTER, parseDays, parseEntries, parseProjects, PROJECTS_KEY, record, SERVER_KEY, type Entry, type Filter, type Kind, type Status } from '../model'
+import { dayKey, dayOf, DAYS_KEY, isKind, isStatus, matches, NO_FILTER, parseDays, parseProjects, PROJECTS_KEY, record, SERVER_KEY, UI_KEY, type Entry, type Filter, type Kind, type Status } from '../model'
+import { parseRoom, ROOM_KEY, type Room } from '../room'
+import { partOf, readDay } from '../store'
 import {
   addDays,
   digest,
@@ -29,6 +31,7 @@ import { addMonths, dayLabel, dayName, isSpan, minuteOfDay, monthOf, spanDays, s
 import { AGENT_BRIEF, guideHtml, guideNavHtml, NO_CHECK, type UpdateView } from './guide'
 import { esc } from './html'
 import { morphTo, repaint } from './paint'
+import { saveView } from './save'
 import {
   askHtml,
   calendarMenuHtml,
@@ -72,8 +75,6 @@ import {
   type Ui,
   type View
 } from './view'
-
-const UI_KEY = 'ui'
 
 function parseServer(value: unknown): ServerInfo | null {
   const r = record(value)
@@ -171,6 +172,8 @@ export function startApp(mode: Mode): void {
   let lives: Live[] = []
   let pending: Pending[] = []
   let server: ServerInfo | null = null
+  /** How full the storage is, and what old entries gave up for it. */
+  let room: Room | null = null
   /** Where Summarize can run, as the worker last said. */
   let targets: SummaryTargets | null = null
   let targetsToken = 0
@@ -271,16 +274,18 @@ export function startApp(mode: Mode): void {
   }
 
   /** The value of `key`, or STALE when a newer read of it started meanwhile. */
-  async function latest(key: string): Promise<unknown> {
+  async function latest<T>(key: string, read: () => Promise<T>): Promise<T | typeof STALE> {
     const n = (reads.get(key) ?? 0) + 1
     reads.set(key, n)
     try {
-      const value = await orca.storage.get(key)
+      const value = await read()
       return reads.get(key) === n ? value : STALE
     } finally {
       if (reads.get(key) === n) reads.delete(key)
     }
   }
+
+  const stored = (key: string): Promise<unknown> => latest(key, () => orca.storage.get(key))
 
   async function loadDay(d: string): Promise<void> {
     // Days with nothing logged need no read.
@@ -288,12 +293,12 @@ export function startApp(mode: Mode): void {
       entriesOf.set(d, [])
       return
     }
-    const value = await latest(dayKey(d))
-    if (value !== STALE) entriesOf.set(d, parseEntries(value))
+    const entries = await latest(dayKey(d), () => readDay(orca.storage, d))
+    if (entries !== STALE) entriesOf.set(d, entries)
   }
 
   async function loadSummary(key: string): Promise<void> {
-    const value = await latest(key)
+    const value = await stored(key)
     if (value === STALE) return
     const summary = parseSummary(value)
     summaries.set(key, summary)
@@ -556,7 +561,7 @@ export function startApp(mode: Mode): void {
 
   function renderGuide(): void {
     paint(dNav, guideNavHtml(mode), true)
-    paint(dBody, guideHtml(server, { url: copiedFor('url'), brief: copiedFor('brief') }, updateCheck))
+    paint(dBody, guideHtml(server, { url: copiedFor('url'), brief: copiedFor('brief') }, updateCheck, room))
   }
 
   /** Check for updates: the worker reads GitHub once; clicks while it does are ignored, and the button keeps focus. */
@@ -735,7 +740,7 @@ export function startApp(mode: Mode): void {
     ui = next
     applyAppearance()
     render()
-    void orca.storage.set(UI_KEY, ui).catch(fail)
+    void saveView(UI_KEY, ui).catch(fail)
   }
 
   function setFilter(next: Filter): void {
@@ -1065,7 +1070,7 @@ export function startApp(mode: Mode): void {
       case 'show-day':
         if (target.dataset.day) {
           ui = { ...ui, journal: { ...ui.journal, view: 'day' } }
-          void orca.storage.set(UI_KEY, ui).catch(fail)
+          void saveView(UI_KEY, ui).catch(fail)
           void setDay(target.dataset.day)
         }
         break
@@ -1269,7 +1274,7 @@ export function startApp(mode: Mode): void {
   // Loading
 
   async function loadDays(): Promise<void> {
-    const value = await latest(DAYS_KEY)
+    const value = await stored(DAYS_KEY)
     if (value === STALE) return
     days = parseDays(value)
     // A day whose count moved is read again.
@@ -1277,50 +1282,57 @@ export function startApp(mode: Mode): void {
   }
 
   async function loadLives(): Promise<void> {
-    const value = await latest(LIVE_KEY)
+    const value = await stored(LIVE_KEY)
     if (value !== STALE) lives = parseLives(value)
   }
 
   async function loadPending(): Promise<void> {
-    const value = await latest(PENDING_KEY)
+    const value = await stored(PENDING_KEY)
     if (value === STALE) return
     pending = parsePending(value)
     for (const p of pending) asked.delete(summaryKey(p.scope, p.name))
   }
 
   async function loadServer(): Promise<void> {
-    const value = await latest(SERVER_KEY)
+    const value = await stored(SERVER_KEY)
     if (value !== STALE) server = parseServer(value)
   }
 
+  async function loadRoom(): Promise<void> {
+    const value = await stored(ROOM_KEY)
+    if (value !== STALE) room = parseRoom(value)
+  }
+
   async function loadUi(): Promise<void> {
-    const value = await latest(UI_KEY)
+    const value = await stored(UI_KEY)
     if (value === STALE) return
     ui = parseUi(value)
     applyAppearance()
   }
 
   async function loadGrouping(): Promise<void> {
-    const value = await latest(GROUPING_KEY)
+    const value = await stored(GROUPING_KEY)
     if (value !== STALE) activities.load(value)
   }
 
   async function loadProjects(): Promise<void> {
-    const value = await latest(PROJECTS_KEY)
+    const value = await stored(PROJECTS_KEY)
     if (value !== STALE) knownProjects = parseProjects(value)
   }
 
   const after = (job: Promise<void>): void => void job.then(ensure).then(render, fail)
 
   orca.storage.onDidChange(({ key }) => {
+    const part = partOf(key)
     if (key === DAYS_KEY) after(loadDays())
-    else if (key.startsWith('day:')) {
-      const d = key.slice(4)
+    else if (part) {
+      const d = part.day
       if (wantedDays().has(d) || findEntryIn(d)) after(loadDay(d))
       else entriesOf.delete(d)
     } else if (key === LIVE_KEY) after(loadLives())
     else if (key === PENDING_KEY) after(loadPending())
     else if (key === SERVER_KEY) after(loadServer())
+    else if (key === ROOM_KEY) after(loadRoom())
     else if (key === UI_KEY) after(loadUi())
     else if (key === GROUPING_KEY) after(loadGrouping())
     else if (key === PROJECTS_KEY) after(loadProjects())
@@ -1342,7 +1354,7 @@ export function startApp(mode: Mode): void {
   }, 30_000)
 
   async function start(): Promise<void> {
-    await Promise.all([loadUi(), loadDays(), loadLives(), loadPending(), loadServer(), loadProjects(), loadGrouping()])
+    await Promise.all([loadUi(), loadDays(), loadLives(), loadPending(), loadServer(), loadRoom(), loadProjects(), loadGrouping()])
     server ??= parseServer(await orca.plugin.request('server.info').catch(() => null))
     await ensure()
     loaded = true

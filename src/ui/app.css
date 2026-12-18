@@ -1880,6 +1880,11 @@ html.dark[data-appearance='auto'] .menu-list {
   margin: 0 0 6px;
 }
 
+.guide-room,
+.d-trimmed {
+  color: var(--text-3);
+}
+
 .guide-sec > :last-child {
   margin-bottom: 0;
 }

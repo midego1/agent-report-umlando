@@ -51,3 +51,7 @@ declare module 'node:fs/promises' {
 declare module 'node:os' {
   export function tmpdir(): string
 }
+
+declare module 'node:zlib' {
+  export function gunzipSync(data: Uint8Array): { toString(): string }
+}

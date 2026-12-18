@@ -521,3 +521,12 @@ test('while asking, the agent shows, and hovering offers Cancel in the same spot
   const card = cardHtml('Today', digest([fix]), { summary: null, asking: '', expanded: false }, { scope: 'day' })
   assert.ok(card.includes('data-action="cancel-summary"') && !card.includes('data-action="summarize"'))
 })
+
+test('details of an entry that made room say what was removed; text written since still shows', () => {
+  const gone = detailsBodyHtml({ ...fix, files: [], commits: [], body: '', trimmed: 'text' }, V)
+  assert.match(gone, /data-sec="trimmed"><h3 class="d-label">Removed<\/h3><p class="d-trimmed">This older entry’s text was removed, with any file and commit lists, to make room in the log: Orca gives a plugin 5 MiB\.<\/p>/)
+  const lists = detailsBodyHtml({ ...fix, files: [], commits: [], body: 'Still here', trimmed: 'files' }, V)
+  assert.match(lists, /Still here/)
+  assert.match(lists, /This entry’s file and commit lists were removed/)
+  assert.ok(!detailsBodyHtml(fix, V).includes('d-trimmed'))
+})

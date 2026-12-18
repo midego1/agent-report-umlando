@@ -210,6 +210,7 @@ function entryText(e: Entry): string {
   if (e.body) lines.push(...e.body.trimEnd().split('\n').slice(0, 12).map((l) => `  ${l}`))
   if (e.commits.length) lines.push(`  commits: ${e.commits.slice(0, 8).map((c) => c.subject || c.sha).join('; ')}${e.commits.length > 8 ? '; …' : ''}`)
   if (e.files.length) lines.push(`  files: ${e.files.length} (${e.files.slice(0, 8).join(', ')}${e.files.length > 8 ? ', …' : ''})`)
+  if (e.trimmed) lines.push(`  (no ${e.trimmed === 'text' ? 'text or files' : 'files or commits'} kept: an older entry that made room in the log)`)
   if (e.next.length) lines.push(`  next: ${e.next.join('; ')}`)
   return lines.join('\n')
 }

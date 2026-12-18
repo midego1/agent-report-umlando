@@ -3,9 +3,11 @@ import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 
 import { execFile } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { gunzipSync } from 'node:zlib'
 import { LIVE_KEY, parseLives } from './capture'
 import { dayKey, dayOf, newEntry, parseEntries, PROJECTS_KEY, type Entry } from './model'
 import { ORGANIZE_MS, type Preview } from './organize'
+import { entriesIn, partKey } from './store'
 import { logFile, parsePending, parseSummary, PENDING_KEY, PENDING_MS, SUMMARY_DIR, summaryFile, summaryKey, summaryName } from './summary'
 import { VERSION } from './update'
 import * as workerModule from './worker'
@@ -66,7 +68,14 @@ async function call(url: string, name: string, args: unknown, headers: Record<st
   return { status: 200, text: body.result.content[0]!.text, isError: body.result.isError }
 }
 
-const today = (w: TestWorker): Entry[] => parseEntries(w.host.data().storage[dayKey(dayOf(Date.now()))])
+/** A stored day, read in one go: its part from 0.2.1 and its first packed one. */
+function stored(w: TestWorker, day: string): Entry[] {
+  const { storage } = w.host.data()
+  const packed = storage[partKey(day, 1)] as { gz: string } | undefined
+  const unzipped: unknown = packed && JSON.parse(gunzipSync(Uint8Array.from(atob(packed.gz), (c) => c.charCodeAt(0))).toString())
+  return entriesIn([storage[dayKey(day)], unzipped].map((value) => ({ entries: parseEntries(value) })))
+}
+const today = (w: TestWorker): Entry[] => stored(w, dayOf(Date.now()))
 
 const status = (state: 'working' | 'waiting' | 'done', extra: Record<string, unknown> = {}) => ({
   workspaceId: 'ws-web',
@@ -509,7 +518,7 @@ test('a reused pane, duplicate and out-of-order statuses preserve both sessions 
   await emit('done', 'b', 6100)
   await emit('working', 'b', 6500, 'Upload')
   await emit('done', 'b', 7000)
-  const rows = parseEntries(w.host.data().storage[dayKey(dayOf(start))])
+  const rows = stored(w, dayOf(start))
   assert.deepEqual(rows.map((e) => [e.title, e.sessionId, e.activeMs, e.endedAt]), [
     ['Login', 'a', 1000, start + 1000], ['Dashboard', 'b', 2000, start + 6000], ['Upload', 'b', 500, start + 7000]
   ])
@@ -566,7 +575,7 @@ test('older live records still close after restart, without charging the quiet o
   const live = { day, paneKey: 'old', entryId: 'old', workingSince: start, lastAt: start + 2000 }
   const w = await mount({}, { storage: { [dayKey(day)]: [entry], [LIVE_KEY]: [live] } })
   await until(() => parseLives(w.host.data().storage[LIVE_KEY]).length === 0, 'quiet span closed')
-  const [closed] = parseEntries(w.host.data().storage[dayKey(day)])
+  const [closed] = stored(w, day)
   assert.deepEqual([closed!.activeMs, closed!.endedAt, closed!.status], [3000, start + 2000, null])
 })
 
@@ -581,7 +590,7 @@ test('an upgrade preserves unmarked edits on a live 0.1 capture through new stat
   await w.emit('agent.status.changed', status('working', { sessionId: 'old' }))
   await w.emit('agent.status.changed', status('done', { sessionId: 'old' }))
   await call(url, 'report', { title: 'Report after status', sessionId: 'old', cwd: WORKSPACE.path })
-  const rows = parseEntries(w.host.data().storage[dayKey(day)])
+  const rows = stored(w, day)
   assert.deepEqual(rows.map((e) => e.title), ['My edited title', 'Report before status', 'Report after status'])
   assert.deepEqual(rows[0]!.next, ['Keep this'])
   assert.equal(rows[0]!.source, 'auto')

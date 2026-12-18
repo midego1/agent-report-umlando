@@ -177,11 +177,27 @@ orca plugin dev request $K summary.ask --data '{"scope":"week","day":"2026-12-01
 | Sessions | `entry.open` (`day`, `id`), `entry.resume` (`day`, `id`) |
 | Summaries | `summary.targets` (where Summarize can run: the focused workspace's sessions, where the main click runs, agents to start), `summary.ask` (`scope`: `day`, `week` or `project`; `day`; `project?`; `target?`: `{"kind":"session","terminalId":"…"}` or `{"kind":"new","agent":"…"}`, else where the main click runs), `summary.cancel` (`scope`, `name`) |
 | Organization | `organize.preview` (`entries`: `day` and `id` pairs), `organize.ask` (`token`, `agent`), `organize.result`, `organize.apply`, `organize.cancel` (each with the preview's `token`) |
-| Views | `journal.open` (the large view, in the focused workspace) |
+| Views | `journal.open` (the large view, in the focused workspace), `view.save` (`key`: `ui` or `grouping`, `value`: the panel's own view state, written by the worker when the storage is full) |
 | Server | `server.info` (port, URL, whether it listens) |
 | Version | `version.check` (reads the latest stable GitHub release once; overlapping calls share it): `state` `current`, `newer` or `ahead` with `current` and `latest`, or `failed` with `reason` (`offline`, `timeout`, `rate-limited`, `no-release`, `unreadable`, `unavailable`) and `retryAt` |
 
 Days are `YYYY-MM-DD`. Invalid input fails with `invalid_params` and says what to fix.
+
+## How much the log keeps
+
+Orca gives a plugin 5 MiB, 256 KiB per value and 1024 values. Umlando compresses entries and spreads a busy day over several values, so a day has no limit of its own. A usual report takes about 800 bytes, so the full text of some 6,000 reports fits: about seven weeks at 130 a day, three at 300.
+
+When the storage is full, new work is still logged and older entries make room, always oldest day first:
+
+1. Days written by older versions are compressed, and data that only recognizes repeated reports goes. You lose nothing.
+2. Text goes, with the file and commit lists. The entry keeps its title, time, project, agent, session, status, labels, **Next** and links. An entry you edited yourself keeps everything.
+3. Whole days go, with the summaries up to that day and entries you edited, but only when there is no older text left to give up: after about three months at 300 reports a day.
+
+Today and yesterday are never touched. Each time, at least 256 KiB is freed. An entry that gave up its text has a **Removed** note in its details. The Guide (**?**) shows how much was in use at the last start or clean-up, and up to which day text or whole days went; the status bar's tooltip and the reply to the report that made it happen say so too. To keep the text of old work, **Summarize** the day or week before that and **Copy** the result.
+
+The 1024 values are a limit of their own: every day takes one to three and every written summary one. Text takes no value of its own, so when they run out, after almost three years of daily use or sooner with many summaries, the oldest days go whole, with any text they still have, about 16 values at a time.
+
+A single entry too large for one value gives up its file and commit lists and keeps its text.
 
 ## Privacy and data
 

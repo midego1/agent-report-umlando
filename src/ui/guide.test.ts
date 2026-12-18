@@ -101,3 +101,9 @@ test('no dev-only advice unless labelled, and no long words to push the narrow p
   const words = [AGENT_BRIEF, ...GUIDE_SECTIONS.flatMap((s) => [s.lead ?? '', s.after ?? '', ...s.items, ...(s.keys ?? []).map((k) => k.text)])].join(' ').split(/\s+/)
   assert.deepEqual(words.filter((w) => w.length > 30), [])
 })
+
+test('the Guide says how full the storage is, and what old entries gave up for it', () => {
+  assert.ok(!guideHtml(null, NONE, NO_CHECK).includes('guide-room'))
+  assert.match(guideHtml(null, NONE, NO_CHECK, { used: 2_621_440 }), /<p class="guide-lead guide-room">Storage: 2\.5 of 5 MiB\. When it is full/)
+  assert.match(guideHtml(null, NONE, NO_CHECK, { used: 5_000_000, text: '2026-10-03' }), /4\.8 of 5 MiB\. The log is full[^<]*entries up to 2026-10-03 gave up their text and file lists\./)
+})

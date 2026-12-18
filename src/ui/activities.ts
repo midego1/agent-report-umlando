@@ -3,6 +3,7 @@ import { boundary, groupEntries, GROUPING_KEY, preferences, type Group, type Pre
 import { record, type Entry } from '../model'
 import { MAX_SELECTION, type Preview } from '../organize'
 import { groupingBar, groupsHtml, type Flow } from './groups'
+import { saveView } from './save'
 
 export class Activities {
   private prefs = preferences(null)
@@ -28,7 +29,7 @@ export class Activities {
   private save(next: Preferences): void {
     this.prefs = next
     this.render()
-    void orca.storage.set(GROUPING_KEY, next).catch(this.fail)
+    void saveView(GROUPING_KEY, next).catch(this.fail)
   }
 
   view(shown: readonly Entry[], scope: string, selected: string | null, wide: boolean, multi: boolean, menu: string | null, scoped: boolean) {

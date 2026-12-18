@@ -2,6 +2,24 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- The Guide shows how much of Orca’s 5 MiB the log uses, and what old entries gave up once it was full.
+
+### Changed
+
+- Entries are stored compressed, in as many parts per day as it takes: about 800 bytes for a usual report instead of 2 KB. Days from older versions open as before and need no step.
+- When Orca’s storage is full, the oldest entries give up their text and file lists; entries you edited keep them. Whole days, with their summaries and edited entries, go only when no older text is left, or when Orca’s 1024 keys run out, which takes years. Today and yesterday are never touched. The entry’s details, the Guide, the status bar’s tooltip and the reply to the report that made it happen say what went.
+- Going back to 0.2.1 or older shows only what that version wrote itself; nothing is deleted, and updating again brings the rest back.
+
+### Fixed
+
+- A busy day no longer stops the log. From 256 KiB on, about 130 reports, every report of that day failed with “value exceeds 262144 bytes”, and automatic entries went missing until midnight.
+- The log no longer stops when it reaches Orca’s limits for a plugin, 5 MiB and 1024 keys.
+- The calendar counts an entry again when Orca stopped right after storing it.
+
 ## [0.2.1] - 2026-12-16
 
 ### Added

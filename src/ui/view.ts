@@ -379,6 +379,10 @@ export function detailsBodyHtml(entry: Entry, v: DetailsBody): string {
   const tone = state ? ` task-${state}` : entry.endedAt === null ? ' is-running' : ''
   const parts = [`<p class="d-time${tone}">${esc(whenText(entry))}</p>`, title, chipsHtml(entry, true), sessionHtml(entry, v.sessionOnly)]
   if (entry.body.trim()) parts.push(section('body', 'What changed', null, `<div class="md">${renderMarkdown(entry.body)}</div>`))
+  if (entry.trimmed) {
+    const what = entry.trimmed === 'text' && !entry.body.trim() ? 'This older entry’s text was removed, with any file and commit lists,' : 'This entry’s file and commit lists were removed'
+    parts.push(section('trimmed', 'Removed', null, `<p class="d-trimmed">${what} to make room in the log: Orca gives a plugin 5 MiB.</p>`))
+  }
   if (entry.files.length) {
     const shown = v.allFiles ? entry.files : entry.files.slice(0, FILES_SHOWN)
     const more = entry.files.length - shown.length

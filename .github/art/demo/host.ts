@@ -278,6 +278,7 @@ Object.assign(globalThis, {
     storage: {
       get: async (key: string) => structuredClone(storage[key] ?? null),
       set: async (key: string, value: unknown) => void (storage[key] = value),
+      keys: async () => Object.keys(storage),
       onDidChange: () => quiet
     },
     settings: {

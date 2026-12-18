@@ -41,6 +41,9 @@ orca plugin release-entry .                     # the catalog entry builds
 | `orca-plugin.json` | Manifest: panel, large view editor, commands, status bar, settings, hook, MCP server, capabilities. |
 | `src/worker.ts` | The worker: every request, agent events, the hook, MCP tools, summaries, status bar. |
 | `src/model.ts` | Pure entry rules: kinds, statuses, days, patches, filters, label colours. |
+| `src/store.ts` | Where a day's entries live: compressed parts under Orca's limit for one value, and how an entry moves between them. |
+| `src/room.ts` | What gives way, oldest first, when Orca's storage is full, and how the log says so. |
+| `src/testing.ts` | For tests: Orca's storage with its real limits, and made-up reports. |
 | `src/capture.ts` | Pure span rules: which pane is working, when an entry continues or closes. |
 | `src/summary.ts` | Pure summaries: digests, durations, weeks, scopes and their storage keys. |
 | `src/mcp.ts` | The MCP protocol: tools, JSON-RPC messages and replies. |
@@ -52,6 +55,7 @@ orca plugin release-entry .                     # the catalog entry builds
 | `src/ui/journal.html`, `journal.ts` | The large view tab: Day clock, Week and Project, with the month calendar. |
 | `src/ui/app.ts` | Controller for the panel and the large view: storage, events, menus, filters. |
 | `src/ui/view.ts` | Pure HTML builders for entries, timelines and summaries. |
+| `src/ui/save.ts` | Writes the UI's view state, through the worker when the storage is full. |
 | `src/ui/guide.ts` | The Guide page's text, and the instructions for agents. |
 | `src/ui/calendar.ts` | The calendar: months, days with work, selection. |
 | `src/ui/markdown.ts` | A small, safe markdown renderer. |
@@ -61,7 +65,7 @@ orca plugin release-entry .                     # the catalog entry builds
 ## Conventions
 
 - The worker is the only writer of storage, except the UI's own view state; the UI asks it through requests.
-- Keep logic pure and in testable modules (`model`, `capture`, `summary`, `mcp`, `view`, `guide`, `calendar`), with a `*.test.ts` beside each.
+- Keep logic pure and in testable modules (`model`, `store`, `room`, `capture`, `summary`, `mcp`, `view`, `guide`, `calendar`), with a `*.test.ts` beside each.
 - Keep only file paths from agents' tool calls, never contents or command text; `git` is read, never written.
 - No native `<select>` or `<datalist>`; use the existing menus.
 - Comments are one line.

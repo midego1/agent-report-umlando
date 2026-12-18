@@ -1,7 +1,8 @@
 // The work log's only writer: agent events, the MCP tools agents call and panel requests all land here.
-import type { HostParams } from 'orca/host'
+import type { HostParams, JsonValue } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { createHash } from 'node:crypto'
+import { GROUPING_KEY } from './grouping'
 import { ORGANIZE_MS } from './organize'
 import { organizer } from './organizer'
 import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
@@ -29,24 +30,25 @@ import {
   applyReport,
   AUTO_SETTING,
   cleanTitle,
-  dayKey,
   DAYS_KEY,
   dayOf,
   InvalidInput,
   isDay,
   newEntry,
   parseDays,
-  parseEntries,
   parsePatch,
   parseReport,
   parseProjects,
   PROJECTS_KEY,
   record,
   SERVER_KEY,
+  UI_KEY,
   type Commit,
   type Entry
 } from './model'
+import { goneText, isFull, makeRoom, parseRoom, readAll, ROOM_KEY, usedBytes, worst, type Losses, type Room } from './room'
 import { PORT, serve } from './server'
+import { dropEntry, entriesIn, partOf, readParts, storeEntry, type Part, type Store } from './store'
 import { checkLatest, VERSION, type Check, type Fetcher } from './update'
 import {
   addDays,
@@ -187,25 +189,70 @@ export default function activate(orca: OrcaWorkerApi): void {
     return run
   }
 
-  const loadDay = async (day: string): Promise<Entry[]> => parseEntries(await orca.storage.get(dayKey(day)))
+  /** The storage's record as last read or written, and what went since the current report began. */
+  let room: Room | null = null
+  let lost: Losses = {}
+  /** Makes room for a write Orca refused because the storage is full. `busy`: the day being written. */
+  const free = async (error: unknown, busy: string | null): Promise<void> => {
+    const made = await makeRoom(orca.storage, error, addDays(dayOf(Date.now()), -1), busy)
+    if (!made) throw new Error('The work log is full (Orca gives a plugin 5 MiB and 1024 keys) and has no older entries left to give up')
+    room = made.room
+    lost = worst(lost, made.gone)
+    if (goneText(made.gone)) orca.log(goneText(made.gone))
+  }
+
+  /** Every write goes through here, inside the queue: a full storage makes room and tries again. A function is asked anew each time. */
+  const save = async (key: string, value: JsonValue | (() => Promise<JsonValue>)): Promise<void> => {
+    for (;;) {
+      try {
+        return await orca.storage.set(key, typeof value === 'function' ? await value() : value)
+      } catch (error) {
+        if (!isFull(error)) throw error
+        await free(error, partOf(key)?.day ?? null)
+      }
+    }
+  }
+  const store: Store = { get: (key) => orca.storage.get(key), set: save, delete: (key) => orca.storage.delete(key), keys: () => orca.storage.keys() }
+
+  /** A day's parts; one that cannot be read is named in the plugin's log once, and left as it is. */
+  const damaged = new Set<string>()
+  const partsOn = async (day: string, from: Pick<Store, 'get' | 'keys'> = orca.storage): Promise<Part[]> => {
+    const parts = await readParts(from, day)
+    for (const { key, entries } of parts) {
+      if (entries || damaged.has(key)) continue
+      damaged.add(key)
+      orca.log(`Could not read the stored entries in ${key}; they are left as they are`)
+    }
+    return parts
+  }
+  const loadDay = async (day: string): Promise<Entry[]> => entriesIn(await partsOn(day))
   const loadLives = async (): Promise<Live[]> => parseLives(await orca.storage.get(LIVE_KEY))
   const loadPending = async (): Promise<Pending[]> => parsePending(await orca.storage.get(PENDING_KEY))
 
-  /** Stores an entry on its day, adding it when new; keeps the calendar's count right. */
+  /** Keeps the calendar's count of a day right. */
+  const countDay = async (day: string, count: number): Promise<void> => {
+    const load = async (): Promise<Record<string, number>> => parseDays(await orca.storage.get(DAYS_KEY))
+    if (((await load())[day] ?? 0) === count) return
+    // Read again per try: making room can take days off the calendar.
+    await save(DAYS_KEY, async () => {
+      const { [day]: _old, ...days } = await load()
+      return count ? { ...days, [day]: count } : days
+    })
+  }
+
+  /** Stores an entry on its day, adding it when new. What follows it cannot undo it: a count left behind is made right on the next write or start. */
   const putEntry = async (entry: Entry): Promise<void> => {
-    const entries = await loadDay(entry.day)
-    const at = entries.findIndex((e) => e.id === entry.id)
-    if (at >= 0) entries[at] = entry
-    else entries.push(entry)
-    await orca.storage.set(dayKey(entry.day), entries)
-    if (at < 0) {
-      const days = parseDays(await orca.storage.get(DAYS_KEY))
-      days[entry.day] = entries.length
-      await orca.storage.set(DAYS_KEY, days)
-    }
-    if (entry.project && entry.endedAt !== null) {
-      const projects = parseProjects(await orca.storage.get(PROJECTS_KEY))
-      if ((projects[entry.project] ?? 0) < entry.startedAt) await orca.storage.set(PROJECTS_KEY, { ...projects, [entry.project]: entry.startedAt })
+    const parts = await partsOn(entry.day)
+    await storeEntry(store, parts, entry)
+    const entries = entriesIn(parts)
+    try {
+      await countDay(entry.day, entries.some((e) => e.id === entry.id) ? entries.length : entries.length + 1)
+      if (entry.project && entry.endedAt !== null) {
+        const projects = parseProjects(await orca.storage.get(PROJECTS_KEY))
+        if ((projects[entry.project] ?? 0) < entry.startedAt) await save(PROJECTS_KEY, { ...projects, [entry.project]: entry.startedAt })
+      }
+    } catch (error) {
+      orca.log(`Logged "${entry.title}", but could not update the calendar: ${message(error)}`)
     }
   }
 
@@ -312,7 +359,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const entry = await findEntry(live.day, live.entryId)
       if (entry) await putEntry(closeStale(entry, live))
     }
-    if (keep.length !== lives.length) await orca.storage.set(LIVE_KEY, keep)
+    if (keep.length !== lives.length) await save(LIVE_KEY, keep)
     return keep
   }
 
@@ -398,7 +445,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         delete step.live.dirty
       }
       await putEntry(next)
-      await orca.storage.set(LIVE_KEY, [...lives.filter((l) => l.entryId !== next.id), step.live])
+      await save(LIVE_KEY, [...lives.filter((l) => l.entryId !== next.id), step.live])
     })
 
   /** Terminals given an asked summary, with when each reported done; null while working on it, `ARMING` until a session that was already idle starts on it. */
@@ -449,7 +496,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (next !== entry) {
         await putEntry(next)
         live.lastAt = Math.max(live.lastAt, receivedAt)
-        await orca.storage.set(LIVE_KEY, lives)
+        await save(LIVE_KEY, lives)
       }
     }).catch((error: unknown) => orca.log(`Could not record a tool call: ${message(error)}`))
   })
@@ -476,7 +523,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const found = pending.find((p) => p.scope === scope && p.name === name && (at === undefined || p.at === at))
       if (!found) return null
       await keep?.(found)
-      await orca.storage.set(PENDING_KEY, pending.filter((p) => p !== found))
+      await save(PENDING_KEY, pending.filter((p) => p !== found))
       return found
     })
     if (!asked) return null
@@ -487,7 +534,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /** Stores an asked summary and drops its pending item; null when none was asked for, or (with `at`) it was asked again since. */
   const storeSummary = (scope: Scope, name: string, text: string, at?: number): Promise<Pending | null> =>
-    takePending(scope, name, at, (asked) => orca.storage.set(summaryKey(scope, name), { scope, name, text: text.trim(), at: Date.now(), agent: asked.agent }))
+    takePending(scope, name, at, (asked) => save(summaryKey(scope, name), { scope, name, text: text.trim(), at: Date.now(), agent: asked.agent }))
 
   /** Polls for the file an asked summary's agent writes and takes it once its size holds between two polls; drops the ask when it times out, its terminal closes, or its session finished working on it and wrote nothing. */
   const watch = (asked: Pending): void => {
@@ -601,9 +648,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       const runId = current?.runId ?? report.runId
       if (runId) entry.runId = runId
       if (entry.sessionId && !entry.sessionTitle) entry = { ...entry, sessionTitle: await sessionTitle(entry) }
+      lost = {}
       await putEntry(entry)
       const where = entry.project ?? entry.workspace
-      return `Logged "${entry.title}"${where ? ` under ${where}` : ''} on ${entry.day}.`
+      return `Logged "${entry.title}"${where ? ` under ${where}` : ''} on ${entry.day}.${goneText(lost) && ` ${goneText(lost)}`}`
     }),
     summary: async (args) => {
       const { scope, name, text } = record(args)
@@ -629,14 +677,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('entries.remove', (input) =>
     serial(async () => {
       const entry = await entryOf(input)
-      const entries = (await loadDay(entry.day)).filter((e) => e.id !== entry.id)
-      await orca.storage.set(dayKey(entry.day), entries)
-      const days = parseDays(await orca.storage.get(DAYS_KEY))
-      if (entries.length) days[entry.day] = entries.length
-      else delete days[entry.day]
-      await orca.storage.set(DAYS_KEY, days)
+      const parts = await partsOn(entry.day)
+      await dropEntry(store, parts, entry.id)
+      await countDay(entry.day, entriesIn(parts).length - 1)
       const lives = await loadLives()
-      if (lives.some((l) => l.entryId === entry.id)) await orca.storage.set(LIVE_KEY, lives.filter((l) => l.entryId !== entry.id))
+      if (lives.some((l) => l.entryId === entry.id)) await save(LIVE_KEY, lives.filter((l) => l.entryId !== entry.id))
       return { removed: 1 }
     })
   )
@@ -748,7 +793,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const replaced = await serial(async () => {
       const pending = await loadPending()
       const old = (p: Pending): boolean => (p.scope === scope && p.name === name) || p.file === file
-      await orca.storage.set(PENDING_KEY, [...pending.filter((p) => !old(p)), asked])
+      await save(PENDING_KEY, [...pending.filter((p) => !old(p)), asked])
       return pending.filter(old)
     })
     // The new log took the place of one at the same path.
@@ -826,10 +871,18 @@ export default function activate(orca: OrcaWorkerApi): void {
     serial(async () => {
       if ((await orca.storage.get(GUIDE_SEEN_KEY)) === true) return { show: false }
       const show = Object.keys(parseDays(await orca.storage.get(DAYS_KEY))).length === 0
-      await orca.storage.set(GUIDE_SEEN_KEY, true)
+      await save(GUIDE_SEEN_KEY, true)
       return { show }
     })
   )
+
+  /** The panels' view state, for when the storage was full as they wrote it. */
+  orca.panels.handle('view.save', async (input) => {
+    const { key, value } = record(input)
+    if (key !== UI_KEY && key !== GROUPING_KEY) throw invalid(`key must be ${UI_KEY} or ${GROUPING_KEY}`)
+    await serial(() => save(key, record(value) as JsonValue))
+    return { saved: true }
+  })
 
   const refreshStatus = (): void => {
     loadDay(dayOf(Date.now()))
@@ -837,14 +890,14 @@ export default function activate(orca: OrcaWorkerApi): void {
         orca.host.call('statusBar.update', {
           id: STATUS_ITEM,
           text: entries.length ? `${entries.length} today` : 'Worklog',
-          tooltip: `Umlando: ${entries.length ? `${entries.length} logged today` : 'nothing logged today'}`,
+          tooltip: [`Umlando: ${entries.length ? `${entries.length} logged today` : 'nothing logged today'}`, goneText(room ?? {})].filter(Boolean).join('. '),
           visible: true
         })
       )
       .catch((error: unknown) => orca.log(`Could not update the status bar item: ${message(error)}`))
   }
   orca.storage.onDidChange(({ key }) => {
-    if (key === dayKey(dayOf(Date.now()))) refreshStatus()
+    if (partOf(key)?.day === dayOf(Date.now()) || key === ROOM_KEY) refreshStatus()
   })
   refreshStatus()
   const timer = setInterval(() => {
@@ -852,28 +905,46 @@ export default function activate(orca: OrcaWorkerApi): void {
     void serial(() => tidy(Date.now())).catch((error: unknown) => orca.log(`Could not close quiet spans: ${message(error)}`))
   }, STATUS_REFRESH_MS)
 
+  /** Reads everything once on start: counts again the days whose entries were stored or removed just before a crash, and measures the storage for the Guide, never at the cost of an entry. */
+  const check = async (): Promise<void> => {
+    const had = room
+    const all = await readAll(orca.storage)
+    const read = { get: async (key: string) => all[key], keys: async () => Object.keys(all) }
+    const counted = parseDays(all[DAYS_KEY])
+    for (const day of new Set(Object.keys(all).flatMap((key) => partOf(key)?.day ?? []))) {
+      const parts = await partsOn(day, read)
+      const count = entriesIn(parts).length
+      if (count !== counted[day] && parts.every((p) => p.entries)) await countDay(day, count)
+      // On a full storage that made room, so what was read here is out of date, its record and its days alike.
+      if (room !== had) return check()
+    }
+    room = { ...worst(parseRoom(all[ROOM_KEY]) ?? {}, room ?? {}), used: usedBytes(all) }
+    await orca.storage.set(ROOM_KEY, room)
+  }
+
   // Closes spans that went quiet while Orca was away, drops summaries that never came, and looks again for those still due.
   serial(async () => {
     const now = Date.now()
     await tidy(now)
     const pending = await loadPending()
     const fresh = pending.filter((p) => now - p.at < PENDING_MS)
-    if (fresh.length !== pending.length) await orca.storage.set(PENDING_KEY, fresh)
+    if (fresh.length !== pending.length) await save(PENDING_KEY, fresh)
     for (const p of pending) if (!fresh.includes(p)) await removeLog(p)
     for (const p of fresh) watch(p)
   }).catch((error: unknown) => orca.log(`Could not tidy open spans: ${message(error)}`))
+  serial(check).catch((error: unknown) => orca.log(`Could not check the stored days: ${message(error)}`))
 
   const listening = serve(options.port, (msg) => answer(msg, tools, VERSION)).then(
     async (endpoint) => {
       server = { port: endpoint.port, url: `http://127.0.0.1:${endpoint.port}/mcp`, listening: true, error: null }
-      await orca.storage.set(SERVER_KEY, server)
+      await serial(() => save(SERVER_KEY, server))
       return endpoint
     },
     async (error: unknown) => {
       const taken = record(error).code === 'EADDRINUSE'
       server = { ...server, listening: false, error: taken ? `Port ${options.port} is taken by another program` : message(error) }
       orca.log(`The MCP server could not start: ${server.error}`)
-      await orca.storage.set(SERVER_KEY, server)
+      await serial(() => save(SERVER_KEY, server))
       return null
     }
   )

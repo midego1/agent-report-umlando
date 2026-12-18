@@ -46,14 +46,18 @@ export type Entry = {
   labels: string[]
   next: string[]
   activeMs: number
+  /** What it gave up to make room: its text with any lists, or only its file and commit lists. */
+  trimmed?: 'files' | 'text'
 }
 
 /** Entry count per day, for the calendar. */
 export const DAYS_KEY = 'days'
-/** Each day's entries live under their own key, so a day loads in one read. */
+/** A day's entries up to 0.2.1; newer ones are in numbered parts beside it, `day:2026-12-05:1` (store.ts). */
 export const dayKey = (day: string): string => `day:${day}`
 /** Where the MCP server listens, or why it does not. */
 export const SERVER_KEY = 'server'
+/** The panels' own view state. */
+export const UI_KEY = 'ui'
 export const AUTO_SETTING = 'capture.auto'
 export const AGENT_SETTING = 'summary.agent'
 
@@ -128,7 +132,8 @@ export function parseEntry(value: unknown): Entry | null {
     links: strings(v.links),
     labels: strings(v.labels),
     next: strings(v.next),
-    activeMs: num(v.activeMs, 0)
+    activeMs: num(v.activeMs, 0),
+    ...(v.trimmed === 'files' || v.trimmed === 'text' ? { trimmed: v.trimmed } : {})
   }
 }
 
